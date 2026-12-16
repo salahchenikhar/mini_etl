@@ -1,0 +1,47 @@
+[
+  {
+    "student": {
+      "bac": {
+        "year": 2024,
+        "id": "06118890"
+      },
+      "registered": 2025
+    },
+    "name": {
+      "family": "  Cherif ",
+      "given": "NADIA"
+    },
+    "age": "21",
+    "email": "Nadia.Cherif@Example.DZ"
+  },
+  {
+    "student": {
+      "bac": {
+        "year": 2023,
+        "id": "46001277"
+      },
+      "registered": 2023
+    },
+    "name": {
+      "family": "taleb",
+      "given": "Imane "
+    },
+    "age": 21,
+    "email": "imane.taleb@example.dz"
+  },
+  {
+    "student": {
+      "bac": {
+        "year": 2022,
+        "id": "33902145"
+      },
+      "registered": 2023
+    },
+    "name": {
+      "family": "Ouali",
+      "given": "RAFIK"
+    },
+    "age": 24,
+    "email": "  RAFIK.OUALI@EXAMPLE.DZ  "
+  }
+]

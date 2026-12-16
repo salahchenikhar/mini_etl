@@ -1,0 +1,27 @@
+[
+  {
+    "enseignants_modules": [
+      {
+        "teacher_code": "TGC01",
+        "lastname": "DIOP",
+        "firstname": "Mamadou",
+        "department_code": "GC",
+        "hire_date": "2016-09-01",
+        "modules": [
+          {"module_code": "GC-M101", "module_name": "Résistance des matériaux", "department_code": "GC", "credits": 5},
+          {"module_code": "GC-M102", "module_name": "Topographie", "department_code": "GC", "credits": 4}
+        ]
+      },
+      {
+        "teacher_code": "TGC02",
+        "lastname": "GUEYE",
+        "firstname": "Rama",
+        "department_code": "GC",
+        "hire_date": "2021-01-15",
+        "modules": [
+          {"module_code": "GC-M103", "module_name": "Béton armé", "department_code": "GC", "credits": 3}
+        ]
+      }
+    ]
+  }
+]

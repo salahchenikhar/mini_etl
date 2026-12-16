@@ -1,0 +1,4 @@
+[
+  {"student_id": "GC001", "family_name": "TOURE", "given_name": "Aminata", "birth_date": "2004-04-04", "gender": "F", "department_code": "GC"},
+  {"student_id": "GC002", "family_name": "BAH", "given_name": "Oumar", "birth_date": "2003-12-09", "gender": "M", "department_code": "GC"}
+]

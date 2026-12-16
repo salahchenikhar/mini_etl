@@ -1,0 +1,92 @@
+version: 1
+pipeline:
+  name: student-consolidation
+  description: Reproduce etl.hpl without Apache Hop
+  on_unhandled_error: fail
+
+policy:
+  reference_year: 2026
+  century_prefix: "20"
+  valid_bac_year: {min: 2000, max: 2026}
+  id:
+    padded_width: 8
+    mysql_required_length: 12
+  priorities:
+    Excel: 1
+    PostgreSQL: 2
+    MySQL: 3
+    JSON: 4
+  date_formats:
+    excel: "%Y-%m-%d"
+    json: "%Y-%m-%d"
+    mysql: "%Y-%m-%d"
+    postgres: "%d/%m/%Y"
+
+connections:
+  postgres_source:
+    driver: postgresql
+    host: "${PG_SOURCE_HOST:-localhost}"
+    port: "${PG_SOURCE_PORT:-5433}"
+    database: "${PG_SOURCE_DATABASE:-etl_source_pg}"
+    username: "${PG_SOURCE_USERNAME:-hoptest}"
+    password: "${PG_SOURCE_PASSWORD:-}"
+  mysql_source:
+    driver: mysql
+    host: "${MYSQL_SOURCE_HOST:-localhost}"
+    port: "${MYSQL_SOURCE_PORT:-3306}"
+    database: "${MYSQL_SOURCE_DATABASE:-etl_source}"
+    username: "${MYSQL_SOURCE_USERNAME:-root}"
+    password: "${MYSQL_SOURCE_PASSWORD:-}"
+  postgres_target:
+    driver: postgresql
+    host: "${PG_TARGET_HOST:-localhost}"
+    port: "${PG_TARGET_PORT:-5433}"
+    database: "${PG_TARGET_DATABASE:-etl_target}"
+    username: "${PG_TARGET_USERNAME:-hoptest}"
+    password: "${PG_TARGET_PASSWORD:-}"
+
+sources:
+  excel:
+    path: tp/students_excel.xlsx
+    sheet: students
+  json:
+    path: tp/students.json
+  postgres:
+    connection: postgres_source
+    query: |
+      SELECT student_id, family_name, given_name, birth_date, email
+      FROM "public".students_pg
+  mysql:
+    connection: mysql_source
+    query: |
+      SELECT studentID, last_name, first_name, age, email
+      FROM etl_source.students_mysql
+
+targets:
+  student_dw:
+    connection: postgres_target
+    schema: public
+    table: student_dw
+    truncate_on_load: true
+    columns:
+      - student_id
+      - bac_year
+      - registration_year
+      - bac_id
+      - family_name
+      - given_name
+      - birthday
+      - birthday_is_estimated
+      - email
+      - source_name
+  student_reject:
+    connection: postgres_target
+    schema: public
+    table: student_reject
+    truncate_on_load: true
+    columns: [source_name, raw_data, reason]
+
+output:
+  expected_dry_run_counts:
+    clean: 9
+    reject: 3

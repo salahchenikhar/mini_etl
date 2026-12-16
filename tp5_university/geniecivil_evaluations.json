@@ -1,0 +1,7 @@
+[
+  {"student_id": "GC001", "module_code": "GC-M101", "grade": "18", "exam_date": "2025-01-15", "academic_year": "2024-2025", "semester": "S1", "session_name": "Normale", "department_code": "GC"},
+  {"student_id": "GC001", "module_code": "GC-M102", "grade": "12", "exam_date": "2025-05-20", "academic_year": "2024-2025", "semester": "S1", "session_name": "Normale", "department_code": "GC"},
+  {"student_id": "GC002", "module_code": "GC-M101", "grade": "6", "exam_date": "2025-01-15", "academic_year": "2024-2025", "semester": "S1", "session_name": "Normale", "department_code": "GC"},
+  {"student_id": "GC002", "module_code": "GC-M102", "grade": "14", "exam_date": "2025-05-20", "academic_year": "2024-2025", "semester": "S1", "session_name": "Normale", "department_code": "GC"},
+  {"student_id": "GC001", "module_code": "GC-M101", "grade": "21", "exam_date": "2025-01-15", "academic_year": "2024-2025", "semester": "S1", "session_name": "Normale", "department_code": "GC"}
+]

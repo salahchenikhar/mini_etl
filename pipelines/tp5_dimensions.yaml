@@ -1,0 +1,292 @@
+version: 1
+pipeline:
+  name: tp5-university-dimensions
+  description: Standardize and upsert the TP 5 department, student, teacher, module, term, session, and date dimensions.
+connections:
+  source_mysql:
+    driver: mysql
+    host: "${TP5_MYSQL_HOST:-localhost}"
+    port: "${TP5_MYSQL_PORT:-3306}"
+    database: "${TP5_MYSQL_DB:-src_informatique}"
+    username: "${TP5_MYSQL_USER:-root}"
+    password: "${TP5_MYSQL_PASSWORD:-}"
+  dw:
+    driver: postgresql
+    host: "${TP5_DW_HOST:-localhost}"
+    port: "${TP5_DW_PORT:-5432}"
+    database: "${TP5_DW_DB:-dw_universite}"
+    username: "${TP5_DW_USER:-postgres}"
+    password: "${TP5_DW_PASSWORD:-}"
+sources:
+  departements_fixture:
+    connector: csv
+    source_name: Departments CSV
+    path: "${PROJECT_HOME}/tp5_university/departements.csv"
+    steps:
+      - select_rename:
+          rename: {code: department_code, nom: department_name, faculte: faculty}
+          select: [department_code, department_name, faculty]
+  departement_informatique:
+    connector: mysql
+    source_name: MySQL src_informatique.departements
+    connection: source_mysql
+    query: "SELECT department_code, department_name, faculty FROM departements"
+  etudiants_math:
+    connector: csv
+    source_name: Students math CSV
+    path: "${PROJECT_HOME}/tp5_university/etudiants_math.csv"
+    steps:
+      - select_rename:
+          rename: {code_etudiant: student_id, nom: family_name, prenom: given_name, date_naissance: birth_date, genre: gender}
+          select: [student_id, family_name, given_name, birth_date, gender]
+      - cast_date: {field: birth_date, format: "yyyy-MM-dd", on_error: fail}
+      - add_constants: {values: {department_code: MAT}}
+  etudiants_economie:
+    connector: excel
+    source_name: Students economy workbook
+    path: "${PROJECT_HOME}/tp5_university/economie.xlsx"
+    sheet_name: Etudiants
+    steps:
+      - select_rename:
+          rename: {student_code: student_id, lastname: family_name, firstname: given_name}
+          select: [student_id, family_name, given_name, birth_date, gender]
+      - cast_date: {field: birth_date, format: "yyyy-MM-dd", on_error: fail}
+      - add_constants: {values: {department_code: ECO}}
+  etudiants_gc:
+    connector: json
+    source_name: Students civil engineering JSON
+    path: "${PROJECT_HOME}/tp5_university/etudiants_gc.json"
+    records_path: "$[*]"
+    steps:
+      - cast_date: {field: birth_date, format: "yyyy-MM-dd", on_error: fail}
+  etudiants_informatique:
+    connector: mysql
+    source_name: MySQL src_informatique.etudiants
+    connection: source_mysql
+    query: "SELECT student_id, last_name AS family_name, first_name AS given_name, birth_date, gender, department_code FROM etudiants"
+  enseignants_math:
+    connector: csv
+    source_name: Teachers math CSV
+    path: "${PROJECT_HOME}/tp5_university/enseignants_math.csv"
+    steps:
+      - select_rename:
+          rename: {code_enseignant: teacher_code, nom: family_name, prenom: given_name, code_departement: department_code, date_recrutement: hire_date}
+          select: [teacher_code, family_name, given_name, department_code, hire_date]
+      - cast_date: {field: hire_date, format: "yyyy-MM-dd", on_error: fail}
+  enseignants_economie:
+    connector: excel
+    source_name: Teachers economy workbook
+    path: "${PROJECT_HOME}/tp5_university/economie.xlsx"
+    sheet_name: Enseignants
+    steps:
+      - select_rename:
+          rename: {lastname: family_name, firstname: given_name}
+          select: [teacher_code, family_name, given_name, department_code, hire_date]
+      - cast_date: {field: hire_date, format: "yyyy-MM-dd", on_error: fail}
+  enseignants_gc:
+    connector: mongodb
+    source_name: MongoDB / JSON civil engineering staff
+    uri: "${MONGODB_URI:-mongodb://localhost:27017}"
+    database: universite
+    collection: enseignants_modules
+    fallback_path: "${PROJECT_HOME}/tp5_university/geniecivil_enseignants_modules.json"
+    records_path: "$[*]"
+    steps:
+      - explode: {path: "enseignants_modules[].modules[]"}
+      - select_rename:
+          select: [teacher_code, lastname, firstname, department_code, hire_date]
+          rename: {lastname: family_name, firstname: given_name}
+      - cast_date: {field: hire_date, format: "yyyy-MM-dd", on_error: fail}
+  enseignants_informatique:
+    connector: mysql
+    source_name: MySQL src_informatique.enseignants
+    connection: source_mysql
+    query: "SELECT teacher_code, last_name AS family_name, first_name AS given_name, department_code, hire_date FROM enseignants"
+  modules_math:
+    connector: csv
+    source_name: Modules math CSV
+    path: "${PROJECT_HOME}/tp5_university/modules_math.csv"
+    steps:
+      - select_rename:
+          rename: {code_module: module_code, libelle: module_name, code_departement: department_code, code_enseignant: teacher_code}
+          select: [module_code, module_name, department_code, credits, teacher_code]
+      - formula: {columns: {credits: "value(credits)"}}
+  modules_economie:
+    connector: excel
+    source_name: Modules economy workbook
+    path: "${PROJECT_HOME}/tp5_university/economie.xlsx"
+    sheet_name: Modules
+    steps:
+      - formula: {columns: {credits: "value(credits)"}}
+  modules_gc:
+    connector: mongodb
+    source_name: MongoDB / JSON civil engineering modules
+    uri: "${MONGODB_URI:-mongodb://localhost:27017}"
+    database: universite
+    collection: enseignants_modules
+    fallback_path: "${PROJECT_HOME}/tp5_university/geniecivil_enseignants_modules.json"
+    records_path: "$[*]"
+    steps:
+      - explode: {path: "enseignants_modules[].modules[]"}
+      - select_rename:
+          select: [module_code, module_name, department_code, credits, teacher_code]
+      - formula: {columns: {credits: "value(credits)"}}
+  modules_informatique:
+    connector: mysql
+    source_name: MySQL src_informatique.modules
+    connection: source_mysql
+    query: "SELECT module_code, module_name, department_code, credits, teacher_code FROM modules"
+  termes:
+    connector: json
+    source_name: Academic terms fixture
+    path: "${PROJECT_HOME}/tp5_university/termes.json"
+    records_path: "$[*]"
+    steps:
+      - cast_date: {field: start_date, format: "yyyy-MM-dd", on_error: fail}
+      - cast_date: {field: end_date, format: "yyyy-MM-dd", on_error: fail}
+  sessions:
+    connector: json
+    source_name: Exam sessions fixture
+    path: "${PROJECT_HOME}/tp5_university/sessions.json"
+    records_path: "$[*]"
+  dates:
+    connector: json
+    source_name: Calendar fixture
+    path: "${PROJECT_HOME}/tp5_university/calendar_dates.json"
+    records_path: "$[*]"
+    steps:
+      - formula:
+          columns:
+            year: "value(left(full_date, 4))"
+            month: "value(left(right(full_date, 5), 2))"
+            day: "value(right(full_date, 2))"
+            quarter: "1 if month <= 3 else 2 if month <= 6 else 3 if month <= 9 else 4"
+      - cast_date: {field: full_date, format: "yyyy-MM-dd", on_error: fail}
+steps:
+  - id: all_departments
+    op: union
+    inputs: [departements_fixture, departement_informatique]
+  - id: standardize_departments
+    op: clean_string
+    fields:
+      department_code: {trim: true, case: upper}
+      department_name: {trim: true}
+      faculty: {trim: true}
+  - id: unique_departments
+    op: deduplicate
+    keys: [department_code]
+  - id: all_students
+    op: union
+    inputs: [etudiants_math, etudiants_economie, etudiants_gc, etudiants_informatique]
+  - id: standardize_students
+    op: clean_string
+    fields:
+      student_id: {trim: true, case: upper}
+      family_name: {trim: true, case: upper}
+      given_name: {trim: true, case: lower}
+      department_code: {trim: true, case: upper}
+  - id: unique_students
+    op: deduplicate
+    keys: [student_id]
+  - id: all_teachers
+    op: union
+    inputs: [enseignants_math, enseignants_economie, enseignants_gc, enseignants_informatique]
+  - id: standardize_teachers
+    op: clean_string
+    fields:
+      teacher_code: {trim: true, case: upper}
+      family_name: {trim: true, case: upper}
+      given_name: {trim: true, case: lower}
+      department_code: {trim: true, case: upper}
+  - id: unique_teachers
+    op: deduplicate
+    keys: [teacher_code]
+  - id: all_modules
+    op: union
+    inputs: [modules_math, modules_economie, modules_gc, modules_informatique]
+  - id: standardize_modules
+    op: clean_string
+    fields:
+      module_code: {trim: true, case: upper}
+      module_name: {trim: true}
+      department_code: {trim: true, case: upper}
+      teacher_code: {trim: true, case: upper}
+  - id: unique_modules
+    op: deduplicate
+    keys: [module_code]
+  - id: all_terms
+    op: union
+    inputs: [termes]
+  - id: standardize_terms
+    op: clean_string
+    fields:
+      academic_year: {trim: true}
+      semester: {trim: true, case: upper}
+  - id: all_sessions
+    op: union
+    inputs: [sessions]
+  - id: standardize_sessions
+    op: clean_string
+    fields:
+      session_name: {trim: true}
+      session_type: {trim: true, case: lower}
+  - id: all_dates
+    op: union
+    inputs: [dates]
+targets:
+  dim_departement:
+    connector: postgres
+    connection: dw
+    table: {schema: dw, name: dim_departement}
+    input: unique_departments
+    mode: upsert
+    conflict_keys: [department_code]
+    columns: [department_code, department_name, faculty]
+  dim_etudiant:
+    connector: postgres
+    connection: dw
+    table: {schema: dw, name: dim_etudiant}
+    input: unique_students
+    mode: upsert
+    conflict_keys: [student_id]
+    columns: [student_id, family_name, given_name, birth_date, gender, department_code]
+  dim_enseignant:
+    connector: postgres
+    connection: dw
+    table: {schema: dw, name: dim_enseignant}
+    input: unique_teachers
+    mode: upsert
+    conflict_keys: [teacher_code]
+    columns: [teacher_code, family_name, given_name, department_code, hire_date]
+  dim_module:
+    connector: postgres
+    connection: dw
+    table: {schema: dw, name: dim_module}
+    input: unique_modules
+    mode: upsert
+    conflict_keys: [module_code]
+    columns: [module_code, module_name, department_code, credits, teacher_code]
+  dim_terme:
+    connector: postgres
+    connection: dw
+    table: {schema: dw, name: dim_terme}
+    input: standardize_terms
+    mode: upsert
+    conflict_keys: [academic_year, semester]
+    columns: [academic_year, semester, start_date, end_date]
+  dim_session:
+    connector: postgres
+    connection: dw
+    table: {schema: dw, name: dim_session}
+    input: standardize_sessions
+    mode: upsert
+    conflict_keys: [session_name]
+    columns: [session_name, session_type]
+  dim_temps:
+    connector: postgres
+    connection: dw
+    table: {schema: dw, name: dim_temps}
+    input: all_dates
+    mode: upsert
+    conflict_keys: [full_date]
+    columns: [full_date, year, month, day, quarter]

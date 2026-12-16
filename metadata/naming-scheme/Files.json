@@ -1,0 +1,13 @@
+{
+  "trimEdgeSeparators": true,
+  "prefix": "",
+  "extraDelimiters": "",
+  "wordSeparator": "underscore",
+  "suffix": "",
+  "type": "file",
+  "capitalizeFirstWord": false,
+  "removeSpecialCharacters": true,
+  "caseStyle": "lower",
+  "name": "Files",
+  "collapseRepeatedSeparators": true
+}

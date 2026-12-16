@@ -1,0 +1,5 @@
+student_id,module_code,grade,exam_date,academic_year,semester,session_name,department_code
+MAT001,MAT-M101,9,2025-01-15,2024-2025,S1,Normale,MAT
+MAT001,MAT-M102,14,2025-05-20,2024-2025,S1,Normale,MAT
+MAT002,MAT-M101,17.5,2025-01-15,2024-2025,S1,Normale,MAT
+MAT002,MAT-M102,10,2025-05-20,2024-2025,S1,Normale,MAT

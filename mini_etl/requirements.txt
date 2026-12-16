@@ -1,0 +1,10 @@
+pandas>=2.1,<4
+openpyxl>=3.1,<4
+jsonpath-ng>=1.6,<2
+sqlalchemy>=2.0,<3
+psycopg2-binary>=2.9,<3
+pymysql>=1.1,<2
+pyyaml>=6.0,<7
+python-dotenv>=1.0,<2
+openai>=1.40,<3
+streamlit>=1.36,<2

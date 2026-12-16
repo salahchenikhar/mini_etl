@@ -1,0 +1,16 @@
+version: 1
+pipeline:
+  name: test
+  description: New mini_etl pipeline
+sources:
+  source_1:
+    connector: excel
+    path: data/source_1.csv
+    source_name: source_1
+    sheet_name: Sheet1
+steps:
+- id: append_sources
+  op: union
+  inputs:
+  - source_1
+targets: {}

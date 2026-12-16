@@ -1,0 +1,227 @@
+version: 1
+pipeline:
+  name: tp5-university-facts
+  description: Normalize grade and absence events, validate grades, resolve star-schema keys, and load idempotent facts.
+connections:
+  source_mysql:
+    driver: mysql
+    host: "${TP5_MYSQL_HOST:-localhost}"
+    port: "${TP5_MYSQL_PORT:-3306}"
+    database: "${TP5_MYSQL_DB:-src_informatique}"
+    username: "${TP5_MYSQL_USER:-root}"
+    password: "${TP5_MYSQL_PASSWORD:-}"
+  dw:
+    driver: postgresql
+    host: "${TP5_DW_HOST:-localhost}"
+    port: "${TP5_DW_PORT:-5432}"
+    database: "${TP5_DW_DB:-dw_universite}"
+    username: "${TP5_DW_USER:-postgres}"
+    password: "${TP5_DW_PASSWORD:-}"
+sources:
+  notes_math:
+    connector: csv
+    source_name: Notes math CSV
+    path: "${PROJECT_HOME}/tp5_university/notes_math.csv"
+  notes_economie:
+    connector: excel
+    source_name: Notes economy workbook
+    path: "${PROJECT_HOME}/tp5_university/economie.xlsx"
+    sheet_name: Notes
+    steps:
+      - select_rename:
+          rename: {student_code: student_id}
+      - add_constants: {values: {department_code: ECO}}
+  notes_gc:
+    connector: mongodb
+    source_name: MongoDB / JSON civil engineering evaluations
+    uri: "${MONGODB_URI:-mongodb://localhost:27017}"
+    database: universite
+    collection: evaluations
+    fallback_path: "${PROJECT_HOME}/tp5_university/geniecivil_evaluations.json"
+    records_path: "$[*]"
+  notes_informatique:
+    connector: mysql
+    source_name: MySQL src_informatique.notes
+    connection: source_mysql
+    query: |
+      SELECT n.student_id, n.module_code, CAST(n.grade AS CHAR) AS grade,
+             n.exam_date, n.academic_year, n.semester, n.session_name,
+             m.department_code
+      FROM notes AS n
+      JOIN modules AS m ON m.module_code = n.module_code
+  absences_fixture:
+    connector: csv
+    source_name: Absences CSV
+    path: "${PROJECT_HOME}/tp5_university/absences.csv"
+steps:
+  - id: all_grades
+    op: union
+    inputs: [notes_math, notes_economie, notes_gc, notes_informatique]
+  - id: normalize_decimal_comma
+    op: replace_text
+    fields:
+      grade: {decimal_comma: true}
+  - id: valid_grade_range
+    op: filter
+    condition: "value(grade) >= 0 and value(grade) <= 20"
+    reject:
+      reason: "Grade must be numeric and within 0..20"
+      raw_data: "concat(student_id, ' | ', module_code, ' | grade=', grade)"
+  - id: derive_result_fields
+    op: formula
+    columns:
+      note: "value(grade)"
+      valide: "value(grade) >= 10"
+  - id: cast_exam_date
+    op: cast_date
+    field: exam_date
+    format: "yyyy-MM-dd"
+    on_error: reject
+  - id: lookup_grade_dimensions
+    op: lookup
+    lookups:
+      - connection: dw
+        table: {schema: dw, name: dim_etudiant}
+        input_key: student_id
+        lookup_key: student_id
+        value_column: etudiant_key
+        output_key: etudiant_key
+      - connection: dw
+        table: {schema: dw, name: dim_departement}
+        input_key: department_code
+        lookup_key: department_code
+        value_column: departement_key
+        output_key: departement_key
+      - connection: dw
+        table: {schema: dw, name: dim_module}
+        input_key: module_code
+        lookup_key: module_code
+        value_column: module_key
+        output_key: module_key
+      - connection: dw
+        table: {schema: dw, name: dim_module}
+        input_key: module_code
+        lookup_key: module_code
+        value_column: teacher_code
+        output_key: teacher_code_lookup
+      - connection: dw
+        table: {schema: dw, name: dim_enseignant}
+        input_key: teacher_code_lookup
+        lookup_key: teacher_code
+        value_column: enseignant_key
+        output_key: enseignant_key
+      - connection: dw
+        table: {schema: dw, name: dim_temps}
+        input_key: exam_date
+        lookup_key: full_date
+        value_column: temps_key
+        output_key: temps_key
+      - connection: dw
+        table: {schema: dw, name: dim_terme}
+        input_keys: [academic_year, semester]
+        lookup_keys: [academic_year, semester]
+        value_column: terme_key
+        output_key: terme_key
+      - connection: dw
+        table: {schema: dw, name: dim_session}
+        input_key: session_name
+        lookup_key: session_name
+        value_column: session_key
+        output_key: session_key
+  - id: ready_grades
+    op: select_rename
+    select: [etudiant_key, departement_key, module_key, enseignant_key, temps_key, terme_key, session_key, note, valide]
+  - id: all_absences
+    op: union
+    inputs: [absences_fixture]
+  - id: cast_absence_date
+    op: cast_date
+    field: absence_date
+    format: "yyyy-MM-dd"
+    on_error: reject
+  - id: lookup_absence_dimensions
+    op: lookup
+    lookups:
+      - connection: dw
+        table: {schema: dw, name: dim_etudiant}
+        input_key: student_id
+        lookup_key: student_id
+        value_column: etudiant_key
+        output_key: etudiant_key
+      - connection: dw
+        table: {schema: dw, name: dim_departement}
+        input_key: department_code
+        lookup_key: department_code
+        value_column: departement_key
+        output_key: departement_key
+      - connection: dw
+        table: {schema: dw, name: dim_module}
+        input_key: module_code
+        lookup_key: module_code
+        value_column: module_key
+        output_key: module_key
+      - connection: dw
+        table: {schema: dw, name: dim_module}
+        input_key: module_code
+        lookup_key: module_code
+        value_column: teacher_code
+        output_key: teacher_code_lookup
+      - connection: dw
+        table: {schema: dw, name: dim_enseignant}
+        input_key: teacher_code_lookup
+        lookup_key: teacher_code
+        value_column: enseignant_key
+        output_key: enseignant_key
+      - connection: dw
+        table: {schema: dw, name: dim_temps}
+        input_key: absence_date
+        lookup_key: full_date
+        value_column: temps_key
+        output_key: temps_key
+      - connection: dw
+        table: {schema: dw, name: dim_terme}
+        input_keys: [academic_year, semester]
+        lookup_keys: [academic_year, semester]
+        value_column: terme_key
+        output_key: terme_key
+      - connection: dw
+        table: {schema: dw, name: dim_session}
+        input_key: session_name
+        lookup_key: session_name
+        value_column: session_key
+        output_key: session_key
+  - id: ready_absences
+    op: select_rename
+    select: [etudiant_key, departement_key, module_key, enseignant_key, temps_key, terme_key, session_key, hours_absent, hours_scheduled]
+targets:
+  fact_resultat:
+    connector: postgres
+    connection: dw
+    table: {schema: dw, name: fact_resultat}
+    input: ready_grades
+    mode: upsert
+    conflict_keys: [etudiant_key, module_key, temps_key, terme_key, session_key]
+    columns: [etudiant_key, departement_key, module_key, enseignant_key, temps_key, terme_key, session_key, note, valide]
+  fact_absence:
+    connector: postgres
+    connection: dw
+    table: {schema: dw, name: fact_absence}
+    input: ready_absences
+    mode: upsert
+    conflict_keys: [etudiant_key, module_key, temps_key, session_key]
+    columns: [etudiant_key, departement_key, module_key, enseignant_key, temps_key, terme_key, session_key, hours_absent, hours_scheduled]
+  student_reject:
+    connector: postgres
+    connection: dw
+    table: {schema: dw, name: student_reject}
+    input: rejects
+    mode: append
+    columns: [source_name, raw_data, reason]
+  etl_run_metrics:
+    connector: postgres
+    connection: dw
+    table: {schema: staging, name: log_etl}
+    input: metrics
+    metrics: true
+    mode: append
+    columns: [run_id, pipeline_name, step_name, operator, rows_read, rows_written, rows_rejected, logged_at]

@@ -1,0 +1,16 @@
+{
+  "models": [],
+  "apiKey": "Encrypted 41512e416238524e364b6d63397154397371756f533036754e554141543065374755396430e8fdf6f92dd7a8879200a15df5b782dd",
+  "maxOutputTokens": "",
+  "structuredAnswers": false,
+  "thinking": "",
+  "contextSize": "",
+  "modelName": "models/gemini-3.5-flash-lite",
+  "baseUrl": "",
+  "provider": {
+    "google-gemini": {}
+  },
+  "name": "google",
+  "temperature": "0.3",
+  "timeoutSeconds": "60"
+}

@@ -1,0 +1,193 @@
+version: 1
+pipeline:
+  name: student-consolidation
+  description: Reproduce the workflow documented in docs/etl_reverse_engineered.md
+  on_unhandled_error: fail
+
+connections:
+  postgres_source:
+    driver: postgresql
+    host: "${PG_SOURCE_HOST:-localhost}"
+    port: "${PG_SOURCE_PORT:-5433}"
+    database: "${PG_SOURCE_DB:-etl_source_pg}"
+    username: "${PG_SOURCE_USER:-hoptest}"
+    password: "${PG_SOURCE_PASSWORD:-}"
+  mysql_source:
+    driver: mysql
+    host: "${MYSQL_SOURCE_HOST:-localhost}"
+    port: "${MYSQL_SOURCE_PORT:-3306}"
+    database: "${MYSQL_SOURCE_DB:-etl_source}"
+    username: "${MYSQL_SOURCE_USER:-root}"
+    password: "${MYSQL_SOURCE_PASSWORD:-}"
+  postgres_target:
+    driver: postgresql
+    host: "${PG_TARGET_HOST:-localhost}"
+    port: "${PG_TARGET_PORT:-5433}"
+    database: "${PG_TARGET_DB:-etl_target}"
+    username: "${PG_TARGET_USER:-hoptest}"
+    password: "${PG_TARGET_PASSWORD:-}"
+
+sources:
+  excel:
+    connector: excel
+    source_name: Excel
+    path: "${PROJECT_HOME}/tp/students_excel.xlsx"
+    sheet_name: students
+    steps:
+      - pad: {field: bac_id, side: left, char: "0", width: 8}
+      - formula:
+          columns:
+            student_id: "concat(right(text(year_of_bac, '04d'), 2), right(text(first_register, '04d'), 2), bac_id)"
+      - add_constants:
+          values: {birthday_is_estimated: false, source_name: Excel, priority: 1}
+      - select_rename:
+          rename: {year_of_bac: bac_year, first_register: registration_year, first_name: given_name}
+          select: [student_id, bac_year, registration_year, bac_id, family_name, given_name, birthday, birthday_is_estimated, email, source_name, priority]
+
+  json:
+    connector: json
+    source_name: JSON
+    path: "${PROJECT_HOME}/tp/students.json"
+    records_path: "$[*]"
+    columns:
+      age: {path: "$.age", type: integer}
+      email: {path: "$.email"}
+      family_name: {path: "$.name.family"}
+      given_name: {path: "$.name.given"}
+      bac_id: {path: "$.student.bac.id"}
+      bac_year: {path: "$.student.bac.year"}
+      registered: {path: "$.student.registered"}
+    steps:
+      - pad: {field: bac_id, side: left, char: "0", width: 8}
+      - formula:
+          columns:
+            student_id: "concat(right(text(bac_year, '04d'), 2), right(text(registered, '04d'), 2), bac_id)"
+            birthday_str: "concat(text(2026 - value(age), '04d'), '-01-01')"
+      - cast_date: {field: birthday_str, format: "yyyy-MM-dd", on_error: reject}
+      - select_rename:
+          rename: {registered: registration_year, birthday_str: birthday}
+      - add_constants:
+          values: {birthday_is_estimated: true, source_name: JSON, priority: 4}
+      - select_rename:
+          select: [student_id, bac_year, registration_year, bac_id, family_name, given_name, birthday, birthday_is_estimated, email, source_name, priority]
+
+  postgres:
+    connector: postgres
+    source_name: PostgreSQL
+    connection: postgres_source
+    query: |
+      SELECT student_id, family_name, given_name, birth_date, email
+      FROM "public".students_pg
+    steps:
+      - slice:
+          field: student_id
+          outputs:
+            bac_yr_2: {start: 0, end: 2}
+            reg_yr_2: {start: 2, end: 4}
+            bac_id: {start: 4, end: 12}
+      - formula:
+          columns:
+            bac_year: "value(concat('20', bac_yr_2))"
+            registration_year: "value(concat('20', reg_yr_2))"
+      - cast_date:
+          field: birth_date
+          format: "dd/MM/yyyy"
+          on_error: reject
+          reject:
+            source_name: PostgreSQL
+            raw_data: "concat(student_id, ' | ', family_name, ' | ', birth_date)"
+            reason: "concat('Invalid birth_date: ', birth_date)"
+      - select_rename: {rename: {birth_date: birthday}}
+      - add_constants:
+          values: {birthday_is_estimated: false, source_name: PostgreSQL, priority: 2}
+      - select_rename:
+          select: [student_id, bac_year, registration_year, bac_id, family_name, given_name, birthday, birthday_is_estimated, email, source_name, priority]
+
+  mysql:
+    connector: mysql
+    source_name: MySQL
+    connection: mysql_source
+    query: |
+      SELECT studentID, last_name, first_name, age, email
+      FROM etl_source.students_mysql
+    steps:
+      - formula: {columns: {id_len: "length(studentID)"}}
+      - filter:
+          condition: "id_len == 12"
+          reject:
+            source_name: MySQL
+            raw_data: "concat(studentID, ' | ', last_name, ' ', first_name)"
+            reason: "concat('Invalid student_id length: ', text(id_len, 'd'))"
+      - slice:
+          field: studentID
+          outputs:
+            bac_yr_2: {start: 0, end: 2}
+            reg_yr_2: {start: 2, end: 4}
+            bac_id: {start: 4, end: 12}
+      - formula:
+          columns:
+            bac_year: "value(concat('20', bac_yr_2))"
+            registration_year: "value(concat('20', reg_yr_2))"
+            birthday_str: "concat(text(2026 - value(age), '04d'), '-01-01')"
+      - cast_date: {field: birthday_str, format: "yyyy-MM-dd", on_error: reject}
+      - select_rename:
+          rename: {studentID: student_id, last_name: family_name, first_name: given_name, birthday_str: birthday}
+      - add_constants:
+          values: {birthday_is_estimated: true, source_name: MySQL, priority: 3}
+      - select_rename:
+          select: [student_id, bac_year, registration_year, bac_id, family_name, given_name, birthday, birthday_is_estimated, email, source_name, priority]
+
+steps:
+  - id: append_sources
+    op: union
+    inputs: [excel, json, postgres, mysql]
+  - id: valid_bac_year
+    op: filter
+    condition: "bac_year >= 2000 and bac_year <= 2026"
+    reject:
+      source_name: "$source_name"
+      raw_data: "concat(student_id, ' | ', family_name, ' ', given_name, ' | bac_year=', text(bac_year, 'd'))"
+      reason: "bac_year out of valid range (2000-2026)"
+  - id: clean_case
+    op: clean_string
+    fields:
+      student_id: {trim: true}
+      bac_id: {trim: true}
+      family_name: {trim: true, case: upper}
+      given_name: {trim: true, case: lower}
+      email: {trim: true, case: lower}
+  - id: unique_students
+    op: deduplicate
+    keys: [student_id]
+    case_sensitive: true
+    sort:
+      - {field: student_id, order: asc, case_sensitive: false}
+      - {field: birthday_is_estimated, order: asc}
+      - {field: priority, order: asc}
+      - {field: source_name, order: asc}
+  - id: final_columns
+    op: select_rename
+    drop: [priority]
+    select: [student_id, bac_year, registration_year, bac_id, family_name, given_name, birthday, birthday_is_estimated, email, source_name]
+
+targets:
+  student_dw:
+    connector: postgres
+    connection: postgres_target
+    table: {schema: public, name: student_dw}
+    input: final_columns
+    mode: replace
+    batch_size: 1000
+    columns: [student_id, bac_year, registration_year, bac_id, family_name, given_name, birthday, birthday_is_estimated, email, source_name]
+  student_reject:
+    connector: postgres
+    connection: postgres_target
+    table: {schema: public, name: student_reject}
+    input: rejects
+    mode: replace
+    batch_size: 1000
+    columns: [source_name, raw_data, reason]
+
+expected:
+  clean: 9
+  reject: 3
