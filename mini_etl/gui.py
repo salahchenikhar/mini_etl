@@ -20,7 +20,14 @@ DEFAULT_PIPELINE = PIPELINE_DIR / "students.yaml"
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from mini_etl.ai_assistant import edit_yaml, generate_yaml
+from mini_etl.ai_assistant import (
+    ask_system_context,
+    get_ai_setting,
+    chat_about_pipeline,
+    collect_pipeline_issues,
+    generate_or_edit_yaml,
+    test_api_connection,
+)
 from mini_etl.engine import load_pipeline, run_pipeline, serializable_rows, validate_pipeline
 from mini_etl.transforms import OPERATORS
 
@@ -34,6 +41,29 @@ CANONICAL_FIELDS = [
     "student_id", "bac_year", "registration_year", "bac_id", "family_name",
     "given_name", "birthday", "birthday_is_estimated", "email", "source_name", "priority",
 ]
+AI_PROVIDER_PRESETS = {
+    "GitHub Copilot (Local Proxy)": {
+        "base_url": "http://127.0.0.1:8080/v1",
+        "model": "gpt-4o",
+    },
+    "Ollama (Local)": {
+        "base_url": "http://localhost:11434/v1",
+        "model": "llama3.2",
+    },
+    "OpenAI": {
+        "base_url": "https://api.openai.com/v1",
+        "model": "gpt-4o-mini",
+    },
+}
+CUSTOM_PROVIDER_PRESET = "Custom / Manual"
+
+
+def _apply_ai_provider_preset() -> None:
+    preset = AI_PROVIDER_PRESETS.get(st.session_state.get("ai_provider_preset"))
+    if preset:
+        st.session_state["ai_base_url"] = preset["base_url"]
+        st.session_state["ai_model"] = preset["model"]
+
 
 st.set_page_config(page_title="Mini ETL", page_icon=":material/account_tree:", layout="wide")
 st.markdown(
@@ -933,58 +963,261 @@ def _render_builder() -> None:
             st.caption("Select a source, pipeline step, or target to edit its settings.")
 
 
-def _render_ai_assistant() -> None:
+def _configured_ai_api_key() -> str:
+    return get_ai_setting("AI_API_KEY", "") or ""
+
+
+def _render_ai_provider_settings() -> tuple[str, str, str]:
+    st.session_state.setdefault("ai_api_key", _configured_ai_api_key())
+    st.session_state.setdefault("ai_base_url", get_ai_setting("AI_BASE_URL", "") or "")
+    st.session_state.setdefault("ai_model", get_ai_setting("AI_MODEL", "gpt-4o-mini") or "gpt-4o-mini")
+    st.session_state.setdefault("ai_provider_preset", CUSTOM_PROVIDER_PRESET)
+    with st.expander("Provider settings"):
+        st.selectbox(
+            "Provider preset",
+            [CUSTOM_PROVIDER_PRESET, *AI_PROVIDER_PRESETS],
+            key="ai_provider_preset",
+            on_change=_apply_ai_provider_preset,
+        )
+        api_key = st.text_input("API key", type="password", key="ai_api_key")
+        base_url = st.text_input("Base URL", key="ai_base_url")
+        model = st.text_input("Model", key="ai_model")
+        st.caption("Sends a minimal one-token completion to the selected model.")
+        st.caption("For persistence across app restarts, configure AI_API_KEY, AI_BASE_URL, and AI_MODEL in Streamlit secrets or the environment; values entered here last for this session.")
+        if st.button("Test API connection", icon=":material/verified_user:", key="test_ai_connection"):
+            try:
+                with st.spinner("Checking provider response"):
+                    success, message = test_api_connection(
+                        api_key=api_key or None,
+                        base_url=base_url or None,
+                        model=model or None,
+                    )
+                if success:
+                    st.success(message, title="Connection test succeeded")
+                else:
+                    st.error(message, title="Connection test failed")
+            except Exception as exc:
+                st.error(str(exc), title="Connection test failed")
+    return api_key, base_url, model
+
+
+def _clear_ai_chat() -> None:
+    st.session_state["ai_chat_history"] = []
+
+
+def _send_fix_to_build(fix: str) -> None:
+    st.session_state["ai_assistant_mode"] = "Build (Generate & Edit YAML)"
+    st.session_state["ai_build_action"] = "Edit active pipeline"
+    st.session_state["ai_prompt"] = fix
+
+
+def _suggested_build_fix(answer: str) -> str | None:
+    match = re.search(r"(?im)^Suggested Build fix:\s*(.+?)\s*$", answer)
+    return match.group(1).strip() if match else None
+
+
+def _render_ask_assistant(api_key: str, base_url: str, model: str) -> None:
+    st.session_state.setdefault("ai_chat_history", [])
+    history = st.session_state["ai_chat_history"]
+    with st.container(horizontal=True, vertical_alignment="center"):
+        st.caption("Ask about data flow, validation issues, run metrics, and rejects.")
+        st.button("Clear chat", icon=":material/delete_sweep:", type="tertiary",
+                  key="clear_ai_chat", on_click=_clear_ai_chat)
+
+    for index, message in enumerate(history):
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+            if message["role"] == "assistant" and message.get("suggested_fix"):
+                st.button(
+                    "Send to Build mode",
+                    icon=":material/arrow_forward:",
+                    key=f"send_fix_to_build_{index}",
+                    on_click=_send_fix_to_build,
+                    args=(message["suggested_fix"],),
+                )
+
+    quick_prompts = {
+        "Explain pipeline flow": (
+            "Explain the active pipeline from sources to targets. Walk through transformations in order, "
+            "including any deduplication keys and sort priority."
+        ),
+        "Check for errors": (
+            "Check the active pipeline's static validation issues and latest run for errors. "
+            "Explain the most important findings and suggest a concise fix if needed."
+        ),
+        "Explain recent rejects": (
+            "Explain the latest rejected rows, grouping them by likely cause. If there are no recent rejects, say so."
+        ),
+    }
+    quick_prompt = None
+    quick_columns = st.columns(3, gap="small")
+    for column, (label, text) in zip(quick_columns, quick_prompts.items()):
+        if column.button(label, key=f"quick_{label.lower().replace(' ', '_')}", width="stretch"):
+            quick_prompt = text
+
+    user_prompt = st.chat_input("Ask about the active pipeline…", key="ai_chat_input")
+    prompt = user_prompt or quick_prompt
+    if not prompt:
+        return
+
+    history.append({"role": "user", "content": prompt})
+    with st.chat_message("user"):
+        st.markdown(prompt)
+    with st.chat_message("assistant"):
+        try:
+            with st.spinner("Reviewing the active pipeline"):
+                answer = chat_about_pipeline(
+                    history,
+                    st.session_state.get("pipeline_yaml", ""),
+                    collect_pipeline_issues(st.session_state.get("pipeline_yaml", "")),
+                    st.session_state.get("last_run"),
+                    api_key=api_key or None,
+                    base_url=base_url or None,
+                    model=model or None,
+                )
+            st.markdown(answer)
+            fix = _suggested_build_fix(answer)
+            if fix:
+                st.button(
+                    "Send to Build mode",
+                    icon=":material/arrow_forward:",
+                    key=f"send_fix_to_build_{len(history)}",
+                    on_click=_send_fix_to_build,
+                    args=(fix,),
+                )
+            history.append({"role": "assistant", "content": answer, "suggested_fix": fix})
+        except Exception as exc:
+            error = f"I couldn’t answer this request: {exc}"
+            st.error(error, title="Ask assistant error")
+            history.append({"role": "assistant", "content": error})
+
+
+def _render_build_assistant(api_key: str, base_url: str, model: str) -> None:
+    st.session_state.setdefault("ai_build_action", "Edit active pipeline")
     left, right = st.columns([1, 1.2], gap="large")
     with left:
-        st.subheader("AI assistant")
-        mode = st.segmented_control("Mode", ["Generate new", "Modify current"], default="Modify current", key="ai_mode")
-        prompt = st.text_area("Request", placeholder="Describe the data flow, transformations, and output you need.", height=130, key="ai_prompt")
-        schemas = st.text_area("Source schema notes", placeholder="Optional: fields and types from a sample source.", height=90, key="ai_schemas")
-        with st.expander("Provider settings"):
-            api_key = st.text_input("API key", value=os.getenv("MINI_ETL_AI_API_KEY", ""), type="password", key="ai_api_key")
-            base_url = st.text_input("Base URL", value=os.getenv("MINI_ETL_AI_BASE_URL", ""), key="ai_base_url")
-            model = st.text_input("Model", value=os.getenv("MINI_ETL_AI_MODEL", "gpt-4o-mini"), key="ai_model")
-        if st.button("Generate proposal", type="primary", icon=":material/auto_awesome:", width="stretch", key="generate_proposal"):
+        st.subheader("Build pipeline")
+        action = st.segmented_control(
+            "Build action",
+            ["Generate new pipeline", "Edit active pipeline"],
+            key="ai_build_action",
+        )
+        prompt = st.text_area(
+            "Request",
+            placeholder="Describe the data flow or the change you want to make.",
+            height=130,
+            key="ai_prompt",
+        )
+        schemas = ""
+        if action == "Generate new pipeline":
+            schemas = st.text_area(
+                "Source schema notes",
+                placeholder="Optional: list source fields, types, and example values.",
+                height=90,
+                key="ai_schemas",
+            )
+        build_button_label = "Generate proposal" if action == "Generate new pipeline" else "Propose edit"
+        if st.button(build_button_label, type="primary", icon=":material/auto_awesome:",
+                      width="stretch", key="generate_proposal"):
             try:
                 with st.spinner("Generating and validating the pipeline proposal"):
-                    if mode == "Generate new":
-                        candidate = generate_yaml(prompt, schemas, api_key=api_key or None,
-                                                  base_url=base_url or None, model=model or None)
-                    else:
-                        candidate = edit_yaml(st.session_state["pipeline_yaml"], prompt,
-                                              api_key=api_key or None, base_url=base_url or None,
-                                              model=model or None)
+                    candidate, summary = generate_or_edit_yaml(
+                        prompt,
+                        schemas,
+                        existing_yaml=(None if action == "Generate new pipeline"
+                                       else st.session_state.get("pipeline_yaml", "")),
+                        mode=("generate" if action == "Generate new pipeline" else "edit"),
+                        api_key=api_key or None,
+                        base_url=base_url or None,
+                        model=model or None,
+                    )
                 st.session_state["ai_candidate"] = candidate
+                st.session_state["ai_candidate_summary"] = summary
                 st.session_state["ui_error"] = ""
             except Exception as exc:
                 st.session_state["ui_error"] = str(exc)
         if st.session_state.get("ui_error"):
-            st.error(st.session_state["ui_error"], title="Assistant or pipeline error")
+            st.error(st.session_state["ui_error"], title="Build assistant error")
 
     with right.container(border=True):
-        st.subheader("Proposal")
+        st.subheader("Proposal preview")
         candidate = st.session_state.get("ai_candidate", "")
-        if not candidate:
-            st.caption("The validated YAML diff and full preview will appear here.")
-        else:
-            current_lines = st.session_state["pipeline_yaml"].splitlines()
-            candidate_lines = candidate.splitlines()
-            diff = "\n".join(difflib.unified_diff(current_lines, candidate_lines,
-                                                     fromfile="active pipeline", tofile="proposal", lineterm=""))
-            diff_tab, yaml_tab = st.tabs(["Diff", "YAML preview"])
-            with diff_tab:
-                st.code(diff or "No changes", language="diff")
-            with yaml_tab:
+        if candidate:
+            try:
+                validate_pipeline(yaml.safe_load(candidate))
+                st.badge("Schema valid", icon=":material/check_circle:", color="green")
+            except Exception as exc:
+                st.badge("Schema invalid", icon=":material/error:", color="red")
+                st.error(str(exc), title="Proposal validation error")
+            if st.session_state.get("ai_candidate_summary"):
+                st.caption(st.session_state["ai_candidate_summary"])
+            current_col, proposal_col = st.columns(2, gap="small")
+            with current_col:
+                st.markdown("**Current YAML**")
+                st.code(st.session_state.get("pipeline_yaml", ""), language="yaml")
+            with proposal_col:
+                st.markdown("**Proposed YAML**")
                 st.code(candidate, language="yaml")
-            if st.button("Apply changes", type="primary", icon=":material/check:", width="stretch", key="apply_ai_changes"):
+            diff = "\n".join(difflib.unified_diff(
+                st.session_state.get("pipeline_yaml", "").splitlines(), candidate.splitlines(),
+                fromfile="active pipeline", tofile="proposal", lineterm="",
+            ))
+            with st.expander("Unified diff"):
+                st.code(diff or "No YAML changes", language="diff")
+            if st.button("Apply Changes", type="primary", icon=":material/check:",
+                         width="stretch", key="apply_ai_changes"):
                 try:
                     proposed = yaml.safe_load(candidate)
                     validate_pipeline(proposed)
                     _save_config(proposed)
                     st.session_state["ai_candidate"] = ""
+                    st.session_state["ai_candidate_summary"] = ""
                     st.success("Proposal applied and saved")
                     st.rerun()
-                except Exception as exc: st.error(str(exc), title="Could not apply proposal")
+                except Exception as exc:
+                    st.error(str(exc), title="Could not apply proposal")
+        else:
+            try:
+                validate_pipeline(yaml.safe_load(st.session_state.get("pipeline_yaml", "")))
+                st.badge("Active pipeline schema valid", icon=":material/check_circle:", color="green")
+            except Exception as exc:
+                st.badge("Active pipeline needs attention", icon=":material/error:", color="orange")
+                st.error(str(exc), title="Active pipeline validation error")
+            st.caption("A validated proposal and side-by-side YAML preview will appear here.")
+
+
+def _render_ai_assistant() -> None:
+    st.subheader("AI assistant")
+    mode_options = ["Ask (Explain & Debug)", "Build (Generate & Edit YAML)"]
+    mode = st.segmented_control(
+        "Assistant mode", mode_options, key="ai_assistant_mode"
+    )
+    api_key, base_url, model = _render_ai_provider_settings()
+    with st.expander("Inspect system context", expanded=False):
+        st.caption("Active context included with the request; chat history or the current instruction is sent separately.")
+        if mode == "Ask (Explain & Debug)":
+            pipeline_yaml = st.session_state.get("pipeline_yaml", "")
+            context = ask_system_context(
+                pipeline_yaml,
+                collect_pipeline_issues(pipeline_yaml),
+                st.session_state.get("last_run"),
+            )
+            st.markdown("**Active pipeline YAML**")
+            st.code(context["pipeline_yaml"], language="yaml")
+            st.markdown("**Static validation issues**")
+            st.code(context["static_validation_issues"], language="text")
+            st.markdown("**Latest run summary**")
+            st.code(context["latest_run_summary_json"], language="json")
+        elif st.session_state.get("ai_build_action", "Edit active pipeline") == "Generate new pipeline":
+            st.markdown("**Source schema notes**")
+            st.code(st.session_state.get("ai_schemas", "") or "(No schema notes provided)", language="text")
+        else:
+            st.markdown("**Active pipeline YAML**")
+            st.code(st.session_state.get("pipeline_yaml", ""), language="yaml")
+    if mode == "Ask (Explain & Debug)":
+        _render_ask_assistant(api_key, base_url, model)
+    else:
+        _render_build_assistant(api_key, base_url, model)
 
 
 def _render_run_view() -> None:
@@ -1014,6 +1247,7 @@ def _render_run_view() -> None:
             st.session_state["last_run"] = {
                 "sources_read": 0, "clean": [], "rejected": [], "metrics": [],
                 "duration": time.perf_counter() - started, "targets": {}, "loaded": do_load,
+                "error": str(exc),
             }
     if st.session_state.get("ui_error"):
         st.error(st.session_state["ui_error"], title="Pipeline run failed")
@@ -1074,6 +1308,10 @@ if "pipeline_yaml" not in st.session_state:
         st.session_state["ui_error"] = str(exc)
 st.session_state.setdefault("last_run", None)
 st.session_state.setdefault("ai_candidate", "")
+st.session_state.setdefault("ai_candidate_summary", "")
+st.session_state.setdefault("ai_chat_history", [])
+st.session_state.setdefault("ai_assistant_mode", "Ask (Explain & Debug)")
+st.session_state.setdefault("ai_build_action", "Edit active pipeline")
 st.session_state.setdefault("selected_item", "")
 st.session_state.setdefault("ui_notice", "")
 st.session_state.setdefault("ui_error", "")
