@@ -1,0 +1,13 @@
+# Python-generated files and local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Local secrets
+.env
+.streamlit/secrets.toml
+
+# IDE settings
+.idea/

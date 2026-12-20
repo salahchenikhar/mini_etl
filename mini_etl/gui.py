@@ -42,6 +42,10 @@ CANONICAL_FIELDS = [
     "given_name", "birthday", "birthday_is_estimated", "email", "source_name", "priority",
 ]
 AI_PROVIDER_PRESETS = {
+    "Google Gemini": {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "model": "gemini-4-hydrogen",
+    },
     "GitHub Copilot (Local Proxy)": {
         "base_url": "http://127.0.0.1:8080/v1",
         "model": "gpt-4o",
@@ -979,10 +983,19 @@ def _render_ai_provider_settings() -> tuple[str, str, str]:
             key="ai_provider_preset",
             on_change=_apply_ai_provider_preset,
         )
+        if st.session_state["ai_provider_preset"] == "GitHub Copilot (Local Proxy)":
+            st.caption(
+                "Requires a separately installed OpenAI-compatible Copilot proxy. "
+                "The preset values are examples; use your proxy's actual URL and model."
+            )
         api_key = st.text_input("API key", type="password", key="ai_api_key")
         base_url = st.text_input("Base URL", key="ai_base_url")
         model = st.text_input("Model", key="ai_model")
-        st.caption("Sends a minimal one-token completion to the selected model.")
+        st.caption("Tests whether the provider returns a specific response; it does not answer your chat question.")
+        st.caption(
+            "Provider checks limit connection setup to 10 seconds and network inactivity to 60 seconds; "
+            "this is not a strict total-duration limit."
+        )
         st.caption("For persistence across app restarts, configure AI_API_KEY, AI_BASE_URL, and AI_MODEL in Streamlit secrets or the environment; values entered here last for this session.")
         if st.button("Test API connection", icon=":material/verified_user:", key="test_ai_connection"):
             try:
@@ -1020,7 +1033,10 @@ def _render_ask_assistant(api_key: str, base_url: str, model: str) -> None:
     st.session_state.setdefault("ai_chat_history", [])
     history = st.session_state["ai_chat_history"]
     with st.container(horizontal=True, vertical_alignment="center"):
-        st.caption("Ask about data flow, validation issues, run metrics, and rejects.")
+        st.caption(
+            "Ask about data flow, validation issues, run metrics, and rejects. "
+            "Use the chat box below for questions; Test API connection checks a separate provider response."
+        )
         st.button("Clear chat", icon=":material/delete_sweep:", type="tertiary",
                   key="clear_ai_chat", on_click=_clear_ai_chat)
 
@@ -1089,7 +1105,8 @@ def _render_ask_assistant(api_key: str, base_url: str, model: str) -> None:
         except Exception as exc:
             error = f"I couldn’t answer this request: {exc}"
             st.error(error, title="Ask assistant error")
-            history.append({"role": "assistant", "content": error})
+            if history and history[-1] == {"role": "user", "content": prompt}:
+                history.pop()
 
 
 def _render_build_assistant(api_key: str, base_url: str, model: str) -> None:
