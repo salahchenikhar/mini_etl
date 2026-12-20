@@ -4,7 +4,7 @@
 
 ## Install and run
 
-From the project root:
+From the repository root (the directory containing `mini_etl/` and `pipelines/`):
 
 ```bash
 python3 -m venv .venv
@@ -15,6 +15,32 @@ python3 -m venv .venv
 ```
 
 Dry runs never write to targets. Loads write the stream selected by each target's `input` setting. SQL source and target connections are declared in `connections` and reference environment-substituted connection properties.
+
+## Deploy on Streamlit Community Cloud
+
+Push the repository containing the `mini_etl/` directory, then create an app with `mini_etl/gui.py` as its main file. The dependency file is alongside the entrypoint at `mini_etl/requirements.txt`, which Community Cloud supports for apps in a subdirectory. Add provider settings under the app's **Secrets** settings, for example:
+
+```toml
+AI_API_KEY = "your-provider-key"
+AI_BASE_URL = "https://your-provider.example/v1"
+AI_MODEL = "your-model-name"
+```
+
+Never commit real credentials. Pipeline `${NAME}` substitutions are read from process environment variables (or a local `.env` file); this app does not automatically copy arbitrary Streamlit secrets into the process environment. Configure any database credentials through an environment-variable mechanism available to your deployment, or add explicit secret integration before using those substitutions.
+
+The app does not provide its own login, and users who can access it can edit and run pipelines with the app's configured permissions. Restrict access to trusted users and use least-privilege database credentials. Pipeline YAML and file-based inputs/outputs live on the app's local filesystem; changes and generated files are not durable across redeployments or instance replacement. Store important pipeline definitions and data in version control or a durable external service, and use database/object-storage targets when persistent outputs are required.
+
+## AI assistant
+
+The AI assistant requires an OpenAI-compatible chat-completions endpoint. Set `AI_API_KEY` in Streamlit secrets or the environment; optionally set `AI_BASE_URL` and `AI_MODEL` for a compatible provider (the default model is `gpt-4o-mini`). Settings entered in the UI last only for the current session.
+
+In the app, use **Test API connection** to request a specific response from the configured provider, then submit your actual question in the Ask chat box. A failed test can mean the endpoint did not forward the request to a model or the model did not follow the test instruction exactly. If Ask receives only an acknowledgement, check that `AI_MODEL` and `AI_BASE_URL` identify a model endpoint that forwards chat-completion requests; the test cannot guarantee a useful answer to every question.
+
+The provider test disables SDK retries and limits connection setup to 10 seconds and network inactivity to 60 seconds. These are network timeouts, not a strict total-duration deadline; a timeout does not prove that the configured key or model is invalid. Check the endpoint and network/provider status, then try again. Normal Ask and pipeline-generation requests retain the SDK's default timeout and retry behavior.
+
+For Google AI Studio keys, select **Google Gemini**, enter the key, and use the preset's `https://generativelanguage.googleapis.com/v1beta/openai/` base URL and `gemini-4-hydrogen` model, or another text model available to your account. This is the [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai), not the separate native Interactions API. The Gemini connection test requests low reasoning effort and allows up to 4096 output tokens to accommodate thinking; usage may be billable. A token-limit failure or an empty response may still require trying another model or checking account access.
+
+GitHub Copilot's [SDK](https://docs.github.com/en/copilot/how-tos/copilot-sdk) uses Copilot CLI and is not directly supported by this application. A Copilot subscription or token alone does not configure an OpenAI-compatible endpoint: use a compatible chat-completions gateway if you have one, with its documented base URL, model, and credentials. The GitHub Copilot local proxy preset does not install or run a proxy; its URL and model are examples. Do not share API keys when seeking help. GitHub Models was a separate service and [has been retired](https://docs.github.com/en/github-models).
 
 ## Pipeline shape
 
